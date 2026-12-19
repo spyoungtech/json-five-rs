@@ -1319,12 +1319,47 @@ mod json5_compat_tests {
         let input = "'\\a\\b\\f\\n\\r\\t\\v\\0\\x0f\\u01fF\\\n\\\r\n\\\r\\\u{2028}\\\u{2029}\\'\\\"'";
         println!("{:?}", input);
         let v = parse_test(input);
-        let expected = String::from("\x07\x08\x0C\n\r\t\x0B\0\x0f\u{01fF}\n\r\n\r\u{2028}\u{2029}'\"");
+        let expected = String::from("\x07\x08\x0C\n\r\t\x0B\0\x0f\u{01fF}'\"");
         match v {
             MyValue::String(s) => {
                 assert_eq!(s, expected)
             }
             _ => panic!("Expected an escaped string"),
+        }
+    }
+
+    #[test]
+    fn strings_line_continuations() {
+        // A reverse solidus followed by a line terminator sequence continues the
+        // string on the next line; neither is part of the value.
+        let v = parse_test("'a\\\nb\\\r\nc\\\rd\\\u{2028}e\\\u{2029}f'");
+        assert_eq!(v, MyValue::String("abcdef".to_owned()));
+
+        let v = parse_test("{lineBreaks: \"Look, Mom! \\\nNo \\\\n's!\"}");
+        assert_eq!(v, MyValue::Object(BTreeMap::from([
+            ("lineBreaks".to_owned(), MyValue::String("Look, Mom! No \\n's!".to_owned())),
+        ])));
+    }
+
+    #[test]
+    fn strings_surrogate_pair_escapes() {
+        // A character outside the Basic Multilingual Plane is escaped as a UTF-16
+        // surrogate pair, as JSON encoders write it.
+        let v = parse_test(r#"'\uD83C\uDFBC'"#);
+        assert_eq!(v, MyValue::String("\u{1F3BC}".to_owned()));
+
+        let v = parse_test(r#"{"emoji": "smile \ud83d\ude00!", "\ud83d\udc4d": 1}"#);
+        assert_eq!(v, MyValue::Object(BTreeMap::from([
+            ("emoji".to_owned(), MyValue::String("smile \u{1F600}!".to_owned())),
+            ("\u{1F44D}".to_owned(), MyValue::Number(1.0)),
+        ])));
+    }
+
+    #[test]
+    fn strings_unpaired_surrogate_escapes_are_errors() {
+        // A Rust string cannot hold an unpaired surrogate.
+        for input in [r#"'\uD83D'"#, r#"'\uD83Dx'"#, r#"'\uD83D\u0041'"#, r#"'\uDE00'"#, r#"'\uDE00\uD83D'"#] {
+            assert!(from_str::<MyValue>(input).is_err(), "{input} should not parse");
         }
     }
 

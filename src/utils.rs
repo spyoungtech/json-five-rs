@@ -112,8 +112,13 @@ pub fn unescape(input: &str) -> Result<String, String> {
                 '\'' => output.push('\''),
                 '"'  => output.push('\"'),
                 '/'  => output.push('/'), // optional in JSON5
-                '\n' | '\r' | '\u{2028}' | '\u{2029}' => {
-                    output.push(esc);
+                // Line continuation: the backslash and the line terminator are not
+                // part of the string. "\r\n" is a single line terminator.
+                '\n' | '\u{2028}' | '\u{2029}' => {}
+                '\r' => {
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
                 }
                 'x' => {
                     // \xNN => exactly 2 hex digits
@@ -122,7 +127,19 @@ pub fn unescape(input: &str) -> Result<String, String> {
                 }
                 'u' => {
                     // \uXXXX => exactly 4 hex digits (ES5.1)
-                    let val = read_hex_digits(&mut chars, 4, "\\u")?;
+                    let mut val = read_hex_digits(&mut chars, 4, "\\u")?;
+                    if (0xD800..=0xDBFF).contains(&val) {
+                        // A high surrogate followed by an escaped low surrogate encodes
+                        // one character outside the Basic Multilingual Plane.
+                        let mut rest = chars.clone();
+                        if rest.next() == Some('\\')
+                            && rest.next() == Some('u')
+                            && let Ok(low @ 0xDC00..=0xDFFF) = read_hex_digits(&mut rest, 4, "\\u")
+                        {
+                            val = 0x10000 + ((val - 0xD800) << 10) + (low - 0xDC00);
+                            chars = rest;
+                        }
+                    }
                     output.push(char_from_u32(val)?);
                 }
                 _ => {
